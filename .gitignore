@@ -1,0 +1,17 @@
+# Build outputs
+app/build/
+app/apk/
+local.properties
+
+# Gradle
+.gradle/
+gradle/wrapper/gradle-wrapper.jar
+gradle/wrapper/gradle-wrapper.jar.sha256
+
+# IDE
+.idea/
+*.iml
+
+# APK (pushed version)
+app/release/*.apk
+app/debug/*.apk

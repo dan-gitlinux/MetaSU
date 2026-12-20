@@ -1,0 +1,8 @@
+<resources>
+    <style name="MetaSU.Dialog.Dark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#E0CAFF</item>
+    </style>
+    <style name="MetaSU.Dialog.Light" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#5931BD</item>
+    </style>
+</resources>
