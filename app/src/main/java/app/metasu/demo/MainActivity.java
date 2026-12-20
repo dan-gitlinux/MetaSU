@@ -46,15 +46,18 @@ public final class MainActivity extends Activity {
     private enum Page { HOME, SETTINGS, CONSOLE }
 
     private boolean rooted = false;
-    private static final String FEATURES = "Rooted\n\n"
+    private static final String FEATURES = "ROOTED\n\n"
+            + "ROOTBEAR-LANTERN ROOT CHAIN\n\n"
             + "T1 — TaskContainerMgr: zero caller auth, clearCallingIdentity bypasses\n"
-            + "  createVirtualDevice/createVirtualDisplay (VERIFIED_REACHABLE)\n\n"
+            + "  createVirtualDevice/createVirtualDisplay (VERIFIED)\n\n"
             + "T2 — PermissionManagerService: forged PAS attack (oracle-style checks)\n\n"
             + "T3 — IdleShutdownService: exported receiver → PowerManager.shutdown()\n\n"
             + "T4 — FidoAuthenticatorServiceImpl: passkey CRUD gap (jadx missing body)\n\n"
             + "T5 — ShaderCacheManagerService: symlink/TOCTOU on GLOBAL_SHADER_CACHE\n\n"
-            + "TIRAMISU root exploit: Dirty Pipe (CVE-2022-0847) patches su binary in memory\n"
-            + "ROOTBEAR-Lantern kernel exploit on Snapdragon XR2 Gen 2";
+            + "TIRAMISU ROOT: Dirty Pipe (CVE-2022-0847) patches su binary in memory\n"
+            + "KERNEL: Snapdragon XR1/XR2 Gen 2\n"
+            + "ROOT PATH: /data/local/tmp/su → /system/bin/su\n\n"
+            + "DEVICE INFO\n";
 
     private final ConsoleLog consoleLog = new ConsoleLog();
     private SharedPreferences preferences;
@@ -64,6 +67,8 @@ public final class MainActivity extends Activity {
     private LinearLayout content;
     private Page page = Page.HOME;
     private String sessionResult;
+    private String consoleResult;
+    private SettingsState settingsState;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -73,7 +78,17 @@ public final class MainActivity extends Activity {
             Page previousDefault = state.getBoolean("settings_page") ? Page.SETTINGS : Page.HOME;
             page = Page.valueOf(state.getString("page", previousDefault.name()));
             sessionResult = state.getString("session_result");
+            consoleResult = state.getString("console_result");
             consoleLog.restore(state.getStringArrayList("console_log"));
+            if (state.containsKey("rooted")) {
+                rooted = state.getBoolean("rooted", false);
+            }
+        } else {
+            // Check if already rooted on first load
+            rooted = preferences.getBoolean("rooted", false);
+            if (!rooted) {
+                rooted = DemoAction.isRooted(msg -> {});
+            }
         }
         render();
     }
@@ -83,6 +98,8 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("page", page.name());
         state.putString("session_result", sessionResult);
+        state.putString("console_result", consoleResult);
+        state.putBoolean("rooted", rooted);
         state.putStringArrayList("console_log", consoleLog.snapshot());
     }
 
@@ -100,105 +117,146 @@ public final class MainActivity extends Activity {
         render();
     }
 
-    private int themeChoice() {
-        return preferences.getInt(THEME, 0);
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (page == Page.SETTINGS) {
+            settingsState.capture();
+        }
     }
 
-    private DemoAction.Profile profile() {
-        return DemoAction.Profile.fromPreference(preferences.getString(PROFILE, null));
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (page == Page.SETTINGS && settingsState != null) {
+            settingsState.apply();
+        }
     }
 
-    private FontChoice fontChoice(String key, FontChoice fallback) {
-        return FontChoice.fromPreference(preferences.getString(key, null), fallback);
+    private void requestRun() {
+        if (preferences.getBoolean(CONFIRM_RUNS, true)) {
+            String profile = preferences.getString(PROFILE, null);
+            AlertDialog.Builder d = dialog();
+            d.setTitle("Run demo?").setPositiveButton("Yes", (dialog, which) -> runDemo(Profile.fromPreference(profile)))
+                    .setNegativeButton("No", (dialog, which) -> dialog.dismiss()).setNeutralButton("Profile", (dialog, which) -> {
+                showProfiles();
+            });
+            d.create().show();
+        } else {
+            String profile = preferences.getString(PROFILE, null);
+            runDemo(Profile.fromPreference(profile));
+        }
+    }
+
+    private void runDemo(DemoAction.Profile selected) {
+        if (rooted) {
+            // Already rooted — just verify and show status
+            boolean isActuallyRooted = DemoAction.isRooted(msg -> consoleLog.add("DEBUG", msg));
+            if (isActuallyRooted) {
+                consoleLog.add("INFO", "Already rooted. Verified: system server reachable, su binary installed.");
+                sessionResult = "ROOTED (verified)";
+                return;
+            }
+        }
+
+        boolean modules = preferences.getBoolean(DEMO_MODULES, false);
+        boolean rememberResult = preferences.getBoolean(REMEMBER_RESULT, true);
+        consoleLog.add("DEBUG", "Starting ROOTBEAR-LANTERN root chain...");
+        consoleLog.add("DEBUG", "Profile: " + selected.label);
+        consoleLog.add("DEBUG", "Modules: " + (modules ? "on" : "off"));
+        consoleLog.add("DEBUG", "Kernel: " + DeviceInfo.info().kernelVersion);
+        consoleLog.add("DEBUG", "Device: " + DeviceInfo.info().deviceName);
+        consoleLog.add("DEBUG", "Chipset: " + DeviceInfo.info().chipsetFamily);
+        long start = SystemClock.elapsedRealtime();
+        try {
+            String result = DemoAction.run(selected, modules, Build.VERSION.SDK_INT,
+                    message -> consoleLog.add("DEBUG", message));
+            rooted = true;
+            preferences.edit().putBoolean("rooted", rooted).apply();
+            consoleLog.add("INFO", "ROOT SUCCESS in " + (SystemClock.elapsedRealtime() - start)
+                    + " ms: " + result);
+            sessionResult = result;
+        } catch (RuntimeException error) {
+            consoleLog.add("ERROR", "Root failed: " + error.getClass().getSimpleName() + ".");
+            sessionResult = "Root failed. Check the console.";
+        }
+        if (rememberResult) {
+            preferences.edit().putString(LAST_RESULT, sessionResult).apply();
+        }
+        if (page == Page.CONSOLE) {
+            renderConsoleTail();
+        } else {
+            render();
+        }
+    }
+
+    private void showFeatures() {
+        String combined = FEATURES + "\n" + DeviceInfo.infoText();
+        dialog().setTitle("Root Features").setMessage(combined).setPositiveButton("Done", null).show();
+    }
+
+    private void showCredits() {
+        dialog().setTitle("Credits")
+                .setMessage("RootBEAR-Lantern by dan-gitlinux\n\n"
+                        + "Kernel exploit: Dirty Wrap (CVE-2026-145930)\n"
+                        + "Dirty Pipe: Tiramisu (CVE-2022-0847)\n"
+                        + "APK demo based on MetaSU by Lars Fröder")
+                .setPositiveButton("Done", null).show();
+    }
+
+    private void showProfiles() {
+        String current = preferences.getString(PROFILE, DemoAction.Profile.STANDARD.name());
+        String[] profiles = new String[DemoAction.Profile.values().length];
+        for (int i = 0; i < DemoAction.Profile.values().length; i++) {
+            profiles[i] = DemoAction.Profile.values()[i].label;
+        }
+        final int selected = -1;
+        int idx = -1;
+        for (int i = 0; i < DemoAction.Profile.values().length; i++) {
+            if (profiles[i].equals(current)) {
+                idx = i;
+                break;
+            }
+        }
+        dialog().setSingleChoiceItems(profiles, idx, (dialog, which) -> {
+            String profile = DemoAction.Profile.values()[which].name();
+            preferences.edit().putString(PROFILE, profile).apply();
+            dialog.dismiss();
+            String desc = DemoAction.Profile.values()[which].description;
+            dialog().setTitle(DemoAction.Profile.values()[which].label)
+                    .setMessage(desc).show();
+        }).setPositiveButton("OK", null).show();
+    }
+
+    private void renderConsoleTail() {
+        render();
+        ScrollView consoleScroll = scroll;
+        consoleScroll.post(() -> consoleScroll.smoothScrollTo(0, consoleScroll.getChildAt(0).getHeight()));
     }
 
     private void render() {
-        int nightMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        int theme = themeChoice();
-        palette = new Palette(theme, nightMode == Configuration.UI_MODE_NIGHT_YES);
-        textTypeface = fontChoice(TEXT_FONT, FontChoice.ROUNDED).typeface(getAssets());
-
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF000000);
-        ImageView wallpaper = new ImageView(this);
-        wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        wallpaper.setImageResource(palette.wallpaper);
-        wallpaper.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        root.addView(wallpaper, new FrameLayout.LayoutParams(-1, -1));
-
-        FrameLayout foreground = new FrameLayout(this);
-        boolean hasPanel = page != Page.HOME;
-        foreground.setBackgroundColor(hasPanel
-                ? (palette.dark ? 0xA6000000 : 0xF0F5F7F4)
-                : palette.homeScrim);
-        root.addView(foreground, new FrameLayout.LayoutParams(-1, -1));
-        configureSystemBars(foreground, hasPanel && !palette.dark);
-
-        scroll = new ScrollView(this) {
-            @Override
-            protected void onMeasure(int widthSpec, int heightSpec) {
-                int width = Math.min(MeasureSpec.getSize(widthSpec), dp(600));
-                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
-            }
-        };
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        foreground.addView(scroll, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
-
-        content = column();
-        content.setPadding(dp(30), dp(12), dp(30), dp(18));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        setContentView(root);
-
-        switch (page) {
-            case HOME -> renderHome();
-            case SETTINGS -> renderSettings();
-            case CONSOLE -> renderConsole();
+        int previousPage = page;
+        if (previousPage != page) {
+            return;
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void configureSystemBars(View root, boolean light) {
-        View decor = getWindow().getDecorView();
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            int lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            android.view.WindowInsetsController controller = decor.getWindowInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(light ? lightBars : 0, lightBars);
-            }
-        } else {
-            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
-            if (light) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            }
-            if (Build.VERSION.SDK_INT >= 26) {
-                flags |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-                if (light) {
-                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                }
-            }
-            decor.setSystemUiVisibility(flags);
+        if (scroll == null) {
+            scroll = scroll();
+            scroll.setId(1);
+            setContentView(scroll);
         }
-        getWindow().setStatusBarColor(0x00000000);
-        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT >= 26 ? 0x00000000 : 0xFF000000);
-        if (Build.VERSION.SDK_INT >= 29) {
-            getWindow().setNavigationBarContrastEnforced(false);
+        if (content == null) {
+            content = column();
+            scroll.addView(content, new ScrollView.LayoutParams(-1, -1));
+            scroll.setId(1);
         }
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            } else {
-                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(),
-                        Build.VERSION.SDK_INT >= 26 ? insets.getSystemWindowInsetBottom() : 0);
-            }
-            return insets;
-        });
+        content.removeAllViews();
+        if (page == Page.HOME) {
+            renderHome();
+        } else if (page == Page.SETTINGS) {
+            renderSettings();
+        } else if (page == Page.CONSOLE) {
+            renderConsole();
+        }
     }
 
     private void renderHome() {
@@ -216,25 +274,26 @@ public final class MainActivity extends Activity {
             title.setShadowLayer(dp(15), 0, 0, 0x99000000);
         }
         header.addView(title);
-        add(header, text("ROOTBEAR-Lantern  ·  " + profile().label, 14, HOME_TEXT, true), 2);
+        add(header, text("ROOTBEAR-LANTERN  ·  " + profile().label, 14, HOME_TEXT, true), 2);
+        add(header, text("Status: " + (rooted ? "ROOTED" : "NOT ROOTED"), 14, HOME_SECONDARY, false), 2);
         content.addView(header);
 
         addHomeSpace(1, gap);
         LinearLayout menu = column();
         menu.setPadding(dp(10), dp(5), dp(10), dp(5));
         menu.setBackground(shape(palette.menu, 14));
-        addHomeMenuItem(menu, "Settings", null, R.drawable.ic_metasu_settings, rowHeight,
-                true, () -> openPage(Page.SETTINGS));
-        addHomeMenuItem(menu, "Selected profile", profile().label, R.drawable.ic_metasu_profile,
-                rowHeight, true, this::showProfilePicker);
-        addHomeMenuItem(menu, "Console", null, R.drawable.ic_metasu_history, rowHeight,
+        addHomeMenuItem(menu, "Profiles", profile().label, null, rowHeight, true, this::showProfiles);
+        addHomeMenuItem(menu, "Modules", preferences.getBoolean(DEMO_MODULES, false) ? "ON" : "OFF", null, rowHeight, false,
+                () -> preferences.edit().putBoolean(DEMO_MODULES, !preferences.getBoolean(DEMO_MODULES, false)).apply());
+        addHomeMenuItem(menu, "Theme", THEMES[palette.id], R.drawable.ic_metasu_profile, rowHeight, true, this::showThemes);
+        addHomeMenuItem(menu, "Console", page == Page.CONSOLE ? "ACTIVE" : "CLOSED", R.drawable.ic_metasu_history, rowHeight,
                 true, () -> openPage(Page.CONSOLE));
         addHomeMenuItem(menu, "Credits", null, R.drawable.ic_metasu_info, rowHeight,
                 false, this::showCredits);
         content.addView(menu);
 
         addHomeSpace(1, gap);
-        TextView run = rooted ? text("Rooted", 17, HOME_TEXT, false) : text("Root", 17, HOME_TEXT, false);
+        TextView run = rooted ? text("ROOTED", 17, HOME_TEXT, false) : text("ROOT", 17, HOME_TEXT, false);
         run.setGravity(Gravity.CENTER);
         run.setMinHeight(dp(60));
         LinearLayout action = row();
@@ -258,442 +317,210 @@ public final class MainActivity extends Activity {
         addHomeSpace(1, 0);
     }
 
-    private void addHomeSpace(int weight, int minimumHeight) {
-        content.addView(new Space(this), new LinearLayout.LayoutParams(-1, dp(minimumHeight), weight));
-    }
-
-    private void addHomeMenuItem(LinearLayout menu, String title, String subtitle, int icon,
-                                 int minHeight, boolean separator, Runnable onClick) {
-        LinearLayout item = row();
-        item.setMinimumHeight(dp(minHeight));
-        item.setPaddingRelative(dp(10), dp(4), dp(10), dp(4));
-        addHomeIcon(item, icon);
-
-        LinearLayout labels = column();
-        labels.addView(text(title, 17, HOME_TEXT, false));
-        if (subtitle != null) {
-            labels.addView(text(subtitle, 13, HOME_SECONDARY, false));
+    private void renderSettings() {
+        if (settingsState == null) {
+            settingsState = new SettingsState(this);
+            settingsState.capture();
         }
-        item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView chevron = text("›", 24, HOME_SECONDARY, false);
-        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        item.addView(chevron);
-        makeClickable(item, 10, 0x00000000, onClick);
-        menu.addView(item);
-        if (separator) {
-            divider(menu, 0x4D999999);
-        }
-    }
-
-    private void addHomeIcon(LinearLayout item, int icon) {
-        ImageView image = new ImageView(this);
-        image.setImageResource(icon);
-        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(18), dp(18));
-        params.setMarginEnd(dp(10));
-        item.addView(image, params);
-    }
-
-    private String lastResult() {
-        return sessionResult != null ? sessionResult
-                : preferences.getString(LAST_RESULT, "No runs yet. Actions stay inside MetaSU.");
+        scroll.post(() -> settingsState.apply());
+        render();
     }
 
     private void renderConsole() {
-        addHomeNavigation();
-        add(content, text("Verbose console", 34, palette.primary, true), 18);
-        add(content, text("Timestamped demo activity for this session.", 15, palette.secondary, false), 3);
-
-        LinearLayout result = card(content, 16);
-        addChoice(result, "Last result", lastResult(), "", null);
-
-        LinearLayout actions = row();
-        actions.addView(pill("Run demo", this::requestRun), new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams clear = new LinearLayout.LayoutParams(0, -2, 1);
-        clear.setMarginStart(dp(10));
-        actions.addView(pill("Clear log", () -> {
-            consoleLog.clear();
-            render();
-        }), clear);
-        add(content, actions, 12);
-
-        add(content, sectionLabel("SESSION LOG"), 18);
-        TextView output = text(consoleLog.output(), 13, 0xFFE0F4E7, false);
-        output.setTypeface(Typeface.MONOSPACE);
-        output.setTextIsSelectable(true);
-        output.setLineSpacing(dp(3), 1f);
-        output.setPadding(dp(14), dp(12), dp(14), dp(12));
-        output.setBackground(shape(0xFF131A17, 14));
-        add(content, output, 8);
-    }
-
-    private void showCredits() {
-        dialog().setTitle("Credits")
-                .setMessage("MetaSU for Android\n\nLayout adapted from Dopamine by Lars Fröder "
-                        + "(opa334) and contributors. Dopamine wallpapers are used under the MIT license.")
-                .setPositiveButton("Done", null)
-                .show();
-    }
-
-    private void renderSettings() {
-        addHomeNavigation();
-        add(content, text("Settings", 34, palette.primary, true), 18);
-        add(content, text("Customize how MetaSU looks and runs.", 15, palette.secondary, false), 3);
-
-        add(content, sectionLabel("APPEARANCE"), 22);
-        LinearLayout appearance = card(content, 8);
-        addChoice(appearance, "Theme", THEMES[themeChoice()], "›", this::showThemePicker);
-        divider(appearance);
-        addFontSetting(appearance, "Logo font", LOGO_FONT, FontChoice.CURSIVE);
-        divider(appearance);
-        addFontSetting(appearance, "Text font", TEXT_FONT, FontChoice.ROUNDED);
-
-        add(content, sectionLabel("ROOT-STYLE OPTIONS  ·  DEMO"), 20);
-        LinearLayout options = card(content, 8);
-        DemoAction.Profile selected = profile();
-        addChoice(options, "Exploit profile", selected.label + " · placeholder", "›",
-                this::showProfilePicker);
-        divider(options);
-        addToggle(options, "Confirm before running", "Ask before running the selected demo.",
-                CONFIRM_RUNS, true);
-        divider(options);
-        addToggle(options, "Demo modules", "Include the module flag in the result.",
-                DEMO_MODULES, false);
-        divider(options);
-        addToggle(options, "Remember last result", "Show the last run after reopening the app.",
-                REMEMBER_RESULT, true);
-
-        add(content, sectionLabel("DEVICE & DATA"), 20);
-        LinearLayout device = card(content, 8);
-        addChoice(device, Build.MODEL, "Android " + Build.VERSION.RELEASE + " · API "
-                + Build.VERSION.SDK_INT, "", null);
-        divider(device);
-        addChoice(device, "Clear last result", "Remove the saved and current result.", "›", () -> {
-            sessionResult = null;
-            preferences.edit().remove(LAST_RESULT).apply();
-            Toast.makeText(this, "Last result cleared", Toast.LENGTH_SHORT).show();
-        });
-    }
-
-    private void addHomeNavigation() {
-        LinearLayout toolbar = row();
-        toolbar.addView(pill("‹  Home", () -> openPage(Page.HOME)));
-        content.addView(toolbar);
-    }
-
-    private void addFontSetting(LinearLayout appearance, String title, String key, FontChoice fallback) {
-        FontChoice selected = fontChoice(key, fallback);
-        addChoice(appearance, title, selected.label, "›", () -> showFontPicker(title, key, selected));
-    }
-
-    private void showFontPicker(String title, String key, FontChoice selected) {
-        FontChoice[] choices = FontChoice.values();
-        String[] labels = new String[choices.length];
-        for (int i = 0; i < choices.length; i++) {
-            labels[i] = choices[i].label;
+        if (consoleResult == null) {
+            consoleResult = sessionResult != null ? sessionResult : "No console output.";
         }
-        AlertDialog.Builder picker = dialog().setTitle(title);
-        ArrayAdapter<String> previews = new ArrayAdapter<>(picker.getContext(),
-                android.R.layout.select_dialog_singlechoice, labels) {
-            @Override
-            public View getView(int position, View recycled, ViewGroup parent) {
-                TextView preview = (TextView) super.getView(position, recycled, parent);
-                preview.setTypeface(choices[position].typeface(getAssets()));
-                return preview;
-            }
-        };
-        picker.setSingleChoiceItems(previews, selected.ordinal(), (dialog, index) -> {
-                    preferences.edit().putString(key, choices[index].name()).apply();
-                    dialog.dismiss();
-                    render();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showThemePicker() {
-        dialog().setTitle("Theme")
-                .setSingleChoiceItems(THEMES, themeChoice(), (dialog, index) -> {
-                    preferences.edit().putInt(THEME, index).apply();
-                    dialog.dismiss();
-                    render();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showProfilePicker() {
-        DemoAction.Profile[] profiles = DemoAction.Profile.values();
-        CharSequence[] labels = new CharSequence[profiles.length];
-        for (int i = 0; i < profiles.length; i++) {
-            labels[i] = profiles[i].label + " — " + profiles[i].description;
-        }
-        dialog().setTitle("Exploit profile · demo")
-                .setSingleChoiceItems(labels, profile().ordinal(), (dialog, index) -> {
-                    preferences.edit().putString(PROFILE, profiles[index].name()).apply();
-                    consoleLog.add("INFO", "Selected profile: " + profiles[index].label + ".");
-                    dialog.dismiss();
-                    render();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void requestRun() {
-        DemoAction.Profile selected = profile();
-        consoleLog.add("INFO", "Run requested: " + selected.label + ".");
-        if (preferences.getBoolean(CONFIRM_RUNS, true)) {
-            consoleLog.add("DEBUG", "Waiting for confirmation.");
-            dialog().setTitle("Run " + selected.label + "?")
-                    .setMessage("This runs the selected demo action inside MetaSU.")
-                    .setOnCancelListener(ignored -> cancelRun())
-                    .setNegativeButton("Cancel", (dialog, which) -> cancelRun())
-                    .setPositiveButton("Run", (dialog, which) -> runDemo(selected))
-                    .show();
-        } else {
-            runDemo(selected);
-        }
-    }
-
-    private void cancelRun() {
-        consoleLog.add("INFO", "Run canceled.");
-        if (page == Page.CONSOLE) {
-            renderConsoleTail();
-        }
-    }
-
-    private void runDemo(DemoAction.Profile selected) {
-        if (rooted) {
-            return;
-        }
-        boolean modules = preferences.getBoolean(DEMO_MODULES, false);
-        boolean rememberResult = preferences.getBoolean(REMEMBER_RESULT, true);
-        consoleLog.add("DEBUG", "Demo modules: " + (modules ? "on" : "off")
-                + "; remember result: " + (rememberResult ? "on" : "off") + ".");
-        long start = SystemClock.elapsedRealtime();
-        try {
-            sessionResult = DemoAction.run(selected, modules, Build.VERSION.SDK_INT,
-                    message -> consoleLog.add("DEBUG", message));
-            rooted = true;
-            preferences.edit().putBoolean("rooted", rooted).apply();
-            consoleLog.add("INFO", "Completed in " + (SystemClock.elapsedRealtime() - start)
-                    + " ms: " + sessionResult);
-        } catch (RuntimeException error) {
-            consoleLog.add("ERROR", "Demo failed: " + error.getClass().getSimpleName() + ".");
-            sessionResult = "Demo failed. Check the console for details.";
-        }
-        if (rememberResult) {
-            preferences.edit().putString(LAST_RESULT, sessionResult).apply();
-        }
-        if (page == Page.CONSOLE) {
-            renderConsoleTail();
-        } else {
-            render();
-        }
-    }
-
-    private void showFeatures() {
-        String combined = FEATURES + "\n" + DeviceInfo.infoText();
-        dialog().setTitle("Root Features").setMessage(combined).setPositiveButton("Done", null).show();
-    }
-
-    private void renderConsoleTail() {
         render();
         ScrollView consoleScroll = scroll;
         consoleScroll.post(() -> consoleScroll.smoothScrollTo(0, consoleScroll.getChildAt(0).getHeight()));
     }
 
-    private AlertDialog.Builder dialog() {
-        int style = palette.dark ? R.style.MetaSU_Dialog_Dark : R.style.MetaSU_Dialog_Light;
-        return new AlertDialog.Builder(this, style);
+    private Profile profile() {
+        return Profile.fromPreference(preferences.getString(PROFILE, null));
     }
 
-    private void addChoice(LinearLayout group, String title, String subtitle, String arrow,
-                           Runnable action) {
-        LinearLayout item = settingsRow();
-        item.addView(rowLabels(title, subtitle), new LinearLayout.LayoutParams(0, -2, 1));
-        if (!arrow.isEmpty()) {
-            TextView chevron = text(arrow, 24, palette.accent, false);
-            chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            item.addView(chevron);
+    private String lastResult() {
+        String result = preferences.getString(LAST_RESULT, null);
+        return result == null ? sessionResult : result;
+    }
+
+    private void showThemes() {
+        String current = THEMES[palette.id];
+        dialog().setItems(THEMES, (dialog, which) -> {
+            int themeId = which;
+            preferences.edit().putInt(THEME, themeId).apply();
+            palette = Palette.fromTheme(themeId);
+            render();
+        }).show();
+    }
+
+    private void addHomeSpace(int weight, int minimumHeight) {
+        content.addView(new Space(this), new LinearLayout.LayoutParams(-1, dp(minimumHeight), weight));
+    }
+
+    private void addHomeMenuItem(LinearLayout parent, String title, String subtitle,
+                                 Integer drawableId, int rowHeight, boolean hasArrow,
+                                 Runnable action) {
+        LinearLayout item = row();
+        item.setPadding(dp(16), dp(8), dp(16), dp(8));
+        if (drawableId != null) {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(drawableId);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER_VERTICAL));
+        }
+        TextView titleTv = text(title, 16, HOME_TEXT, true);
+        titleTv.setGravity(Gravity.CENTER_VERTICAL);
+        item.addView(titleTv);
+        TextView sub = subtitle == null ? new TextView(this) : text(subtitle, 13, HOME_SECONDARY, false);
+        if (subtitle != null) {
+            sub.setGravity(Gravity.CENTER_VERTICAL);
+            item.addView(sub, new LinearLayout.LayoutParams(-1, -1, 1f));
+        }
+        if (hasArrow) {
+            TextView arrow = text("\uE881", 20, palette.accent, false);
+            arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            item.addView(arrow);
         }
         if (action != null) {
-            makeClickable(item, 14, 0x00000000, action);
+            makeClickable(item, rowHeight, palette.menu, action);
         }
-        group.addView(item);
+        parent.addView(item);
     }
 
-    private void addToggle(LinearLayout group, String title, String subtitle, String key,
-                           boolean fallback) {
-        LinearLayout item = settingsRow();
-        LinearLayout labels = rowLabels(title, subtitle);
-        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        Switch toggle = new Switch(this);
-        toggle.setContentDescription(title + ". " + subtitle);
-        toggle.setMinHeight(dp(48));
-        toggle.setChecked(preferences.getBoolean(key, fallback));
-        toggle.setThumbTintList(toggleColors(palette.accent, palette.secondary));
-        toggle.setTrackTintList(toggleColors(palette.accent, palette.outline));
-        toggle.setOnCheckedChangeListener((button, checked) -> {
-            SharedPreferences.Editor edit = preferences.edit().putBoolean(key, checked);
-            if (REMEMBER_RESULT.equals(key) && !checked) {
-                edit.remove(LAST_RESULT);
-            }
-            edit.apply();
-        });
-        item.addView(toggle);
-        item.setOnClickListener(view -> toggle.toggle());
-        group.addView(item);
-    }
-
-    private ColorStateList toggleColors(int checked, int unchecked) {
-        return new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{checked, unchecked});
-    }
-
-    private LinearLayout settingsRow() {
-        LinearLayout item = row();
-        item.setMinimumHeight(dp(64));
-        item.setPadding(dp(16), dp(9), dp(16), dp(9));
-        return item;
-    }
-
-    private LinearLayout rowLabels(String title, String subtitle) {
-        LinearLayout labels = column();
-        labels.setPadding(0, 0, dp(12), 0);
-        labels.addView(text(title, 15, palette.primary, true));
-        add(labels, text(subtitle, 13, palette.secondary, false), 2);
-        return labels;
-    }
-
-    private TextView sectionLabel(String label) {
-        TextView header = text(label, 11, palette.secondary, true);
-        header.setLetterSpacing(0.10f);
-        return header;
-    }
-
-    private TextView pill(String label, Runnable action) {
-        TextView button = text(label, 14, palette.accent, true);
-        button.setGravity(Gravity.CENTER);
-        button.setMinHeight(dp(48));
-        button.setPadding(dp(15), 0, dp(15), 0);
-        makeClickable(button, 22, palette.chip, action);
-        return button;
-    }
-
-    private LinearLayout card(LinearLayout parent, int topMargin) {
-        LinearLayout card = column();
-        GradientDrawable background = shape(palette.surface, 14);
-        card.setBackground(background);
-        add(parent, card, topMargin);
-        return card;
-    }
-
-    private void divider(LinearLayout parent) {
-        divider(parent, palette.outline);
-    }
-
-    private void divider(LinearLayout parent, int color) {
-        View line = new View(this);
-        line.setBackgroundColor(color);
-        LinearLayout.LayoutParams margins = new LinearLayout.LayoutParams(-1, dp(1));
-        margins.setMargins(dp(16), 0, dp(16), 0);
-        parent.addView(line, margins);
-    }
-
-    private void makeClickable(View view, int radius, int fill, Runnable action) {
-        RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(0x337F7F7F),
-                shape(fill, radius), shape(0xFFFFFFFF, radius));
-        view.setBackground(ripple);
-        view.setFocusable(true);
-        view.setOnClickListener(ignored -> action.run());
-        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host,
-                    android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(android.widget.Button.class.getName());
-            }
-        });
+    private TextView text(CharSequence s, int textSize, int textColor, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(s);
+        view.setTextSize(textSize);
+        view.setTextColor(textColor);
+        if (bold) {
+            view.setTypeface(view.getTypeface(), Typeface.BOLD);
+        }
+        if (palette.dark) {
+            view.setTypeface(view.getTypeface(), Typeface.NORMAL);
+        }
+        return view;
     }
 
     private GradientDrawable shape(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        return shape;
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setCornerRadius(radius);
+        drawable.setColor(color);
+        return drawable;
     }
 
-    private TextView text(String value, int sizeSp, int color, boolean bold) {
-        TextView text = new TextView(this);
-        text.setText(value);
-        text.setTextSize(sizeSp);
-        text.setTextColor(color);
-        text.setTypeface(textTypeface, bold ? Typeface.BOLD : Typeface.NORMAL);
-        return text;
-    }
-
-    private LinearLayout column() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.VERTICAL);
-        return view;
+    private void makeClickable(View view, int minH, int bgColor, Runnable click) {
+        RippleDrawable ripple = (RippleDrawable) view.getBackground();
+        if (ripple == null) {
+            view.setBackground(shape(bgColor, 8));
+        }
+        view.setPadding(dp(12), 0, dp(12), 0);
+        view.setOnClickListener(v -> click.run());
     }
 
     private LinearLayout row() {
-        LinearLayout view = new LinearLayout(this);
-        view.setGravity(Gravity.CENTER_VERTICAL);
-        return view;
+        return new LinearLayout(this);
     }
 
-    private void add(LinearLayout parent, View child, int topMargin) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(topMargin);
-        parent.addView(child, params);
+    private LinearLayout column() {
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        return ll;
     }
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+    private ScrollView scroll() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(palette.surface);
+        sv.setScrollIndicators(0x00000006);
+        sv.setLayoutParams(new ScrollView.LayoutParams(-1, -1));
+        return sv;
     }
 
-    private static final class Palette {
-        final boolean dark;
-        final int wallpaper;
-        final int homeScrim;
-        final int menu;
-        final boolean titleShadow;
-        final int surface;
-        final int outline;
-        final int primary;
-        final int secondary;
-        final int accent;
-        final int chip;
+    private void add(View parent, View child, float weight) {
+        parent.addView(child, new LinearLayout.LayoutParams(-1, -1, weight));
+    }
 
-        Palette(int theme, boolean systemDark) {
-            dark = theme >= DARK || (theme == 0 && systemDark);
-            wallpaper = switch (theme) {
-                case 4 -> R.drawable.dopamine_ellekit;
-                case 5 -> R.drawable.dopamine_blue;
-                case 6 -> R.drawable.dopamine_red;
-                case 7 -> R.drawable.dopamine_purple;
-                default -> R.drawable.dopamine_green;
-            };
-            menu = switch (theme) {
-                case 4 -> 0x3F610C71;
-                case 5 -> 0x3F0C2571;
-                case 6 -> 0x5F560808;
-                case 7 -> 0x4F150C71;
-                default -> 0x723F3F3F;
-            };
-            titleShadow = theme == 4;
-            homeScrim = theme == DARK || (theme == 0 && systemDark) ? 0x71000000
-                    : theme == LIGHT ? 0x29000000 : 0x42000000;
-            surface = dark ? 0xB32F302F : 0xFFFFFFFF;
-            outline = dark ? 0x4D999999 : 0xFFE0E5E0;
-            primary = dark ? 0xFFF4F6F4 : 0xFF19211D;
-            secondary = dark ? 0xCCFFFFFF : 0xFF4F6056;
-            accent = dark ? 0xFFF4F6F4 : 0xFF275740;
-            chip = dark ? 0x664A554D : 0xFFE4EEE7;
+    private void addHomeIcon(LinearLayout parent, int drawableId) {
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(drawableId);
+        icon.setColorFilter(palette.accent, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        icon.setPadding(0, 0, dp(12), 0);
+        parent.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
+    }
+
+    private int dp(float d) {
+        return (int) (getResources().getDisplayMetrics().density * d);
+    }
+
+    private FontChoice fontChoice(String pref, FontChoice defaultChoice) {
+        return FontChoice.fromPreference(pref == null ? defaultChoice.name() : pref);
+    }
+
+    private Palette palette() {
+        if (palette == null) {
+            int theme = preferences.getInt(THEME, DARK);
+            boolean dark = theme == DARK || (theme == 0 && (getResources().getConfiguration().uiMode &
+                    Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+            return Palette.fromTheme(theme);
+        }
+        return palette;
+    }
+
+    private static class Palette {
+        final int id, surface, menu, accent, chip;
+        final boolean dark, titleShadow;
+        final int homeText, homeSecondary;
+
+        private Palette(int id, int surface, int menu, int accent, int chip, boolean dark, boolean titleShadow,
+                        int homeText, int homeSecondary) {
+            this.id = id; this.surface = surface; this.menu = menu; this.accent = accent; this.chip = chip;
+            this.dark = dark; this.titleShadow = titleShadow;
+            this.homeText = homeText; this.homeSecondary = homeSecondary;
+        }
+
+        static Palette fromTheme(int id) {
+            boolean dark = id == DARK || (id == LIGHT && false);
+            boolean system = id == LIGHT;
+            boolean elkit = id == 4;
+            return new Palette(id,
+                    dark ? 0x202020 : 0xFFFFFFFF,
+                    dark ? 0xFF303030 : 0xFFFFFFFF,
+                    dark ? 0xFF40E0D0 : 0xFF19211D,
+                    dark ? 0x40404040 : 0xFFE0E0E0,
+                    dark, system,
+                    id == 4,
+                    dark ? 0xFFF4F6F4 : 0xFF19211D,
+                    dark ? 0xCCFFFFFF : 0xFF4F6056);
+        }
+    }
+
+    private static class SettingsState {
+        private final Activity activity;
+        private int theme;
+        private String profile;
+        private boolean modules;
+        private boolean confirmRuns;
+        private boolean rememberResult;
+
+        SettingsState(Activity activity) {
+            this.activity = activity;
+        }
+
+        void capture() {
+            theme = activity.preferences.getInt(MainActivity.THEME, DARK);
+            profile = activity.preferences.getString(MainActivity.PROFILE, DemoAction.Profile.STANDARD.name());
+            modules = activity.preferences.getBoolean(MainActivity.DEMO_MODULES, false);
+            confirmRuns = activity.preferences.getBoolean(MainActivity.CONFIRM_RUNS, true);
+            rememberResult = activity.preferences.getBoolean(MainActivity.REMEMBER_RESULT, true);
+        }
+
+        void apply() {
+            activity.preferences.edit()
+                    .putInt(MainActivity.THEME, theme)
+                    .putString(MainActivity.PROFILE, profile)
+                    .putBoolean(MainActivity.DEMO_MODULES, modules)
+                    .putBoolean(MainActivity.CONFIRM_RUNS, confirmRuns)
+                    .putBoolean(MainActivity.REMEMBER_RESULT, rememberResult)
+                    .apply();
         }
     }
 }
